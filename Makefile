@@ -66,8 +66,10 @@ PKGFILES = data
 
 BUILDDIR = build
 
-# Icono del XMB (320x176) en la raiz del repo; sin esto PSL1GHT usa uno generico
+# Icono del XMB: si subes un ICON0.PNG (320x176) a la raiz del repo se usa solo; si no, el generico de PSL1GHT
+ifneq ($(wildcard $(CURDIR)/ICON0.PNG),)
 ICON0    = $(CURDIR)/ICON0.PNG
+endif
 
 include $(PSL1GHT)/ppu_rules
 
