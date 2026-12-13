@@ -43,8 +43,6 @@ LRC_OBJS = $(LRC)/streams/file_stream.o \
            $(LRC)/string/stdstring.o \
            $(LRC)/string/rstrtod.o \
            $(LRC)/time/rtime.o \
-           $(LRC)/lists/string_list.o \
-           $(LRC)/lists/dir_list.o \
            $(LRC)/features/features_cpu.o
 
 OFILES   = source/main.o $(LRC_OBJS)
