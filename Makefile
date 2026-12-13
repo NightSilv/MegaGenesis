@@ -14,6 +14,7 @@ LRC      = lrc/libretro/libretro-common
 LRC_OBJS = $(LRC)/streams/file_stream.o \
            $(LRC)/streams/file_stream_transforms.o \
            $(LRC)/streams/interface_stream.o \
+           $(LRC)/streams/memory_stream.o \
            $(LRC)/streams/rzip_stream.o \
            $(LRC)/streams/trans_stream.o \
            $(LRC)/streams/trans_stream_pipe.o \
