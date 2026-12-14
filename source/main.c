@@ -5953,7 +5953,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.1", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.2", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -9698,7 +9698,7 @@ fail:
 /* ---- caratulas: USRDIR/covers/<nombre de la ROM sin extension>.png ---- */
 #define HR_COVMAX 600
 #define HR_COV_W 312
-#define HR_COV_H 280
+#define HR_COV_H 400                 /* v0.3.2: carátula vertical grande (antes 312 x 280) */
 static char g_cov_names[HR_COVMAX][100];
 static int  g_cov_n;
 static uint32_t g_cov_pix[HR_COV_W * HR_COV_H];
@@ -9824,7 +9824,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.1", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.2", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -9925,12 +9925,54 @@ static void hr_opt_draw(int sel)
     }
 }
 
+/* v0.3.2: placa octogonal sin brillo (relleno 0 = sin relleno, lw 0 = sin linea) */
+static void hr_oct(int x, int y, int w, int h, int c, uint32_t fill, uint32_t line, int lw)
+{
+    int dy;
+    if (fill) {
+        for (dy = 0; dy < h; dy++) {
+            int inset = dy < c ? c - dy : (dy > h - c ? dy - (h - c) : 0);
+            hr_rect(x + inset, y + dy, w - 2 * inset, 1, fill);
+        }
+    }
+    if (!lw) return;
+    hr_line(x + c, y, x + w - c, y, lw, line);
+    hr_line(x + w - c, y, x + w, y + c, lw, line);
+    hr_line(x + w, y + c, x + w, y + h - c, lw, line);
+    hr_line(x + w, y + h - c, x + w - c, y + h, lw, line);
+    hr_line(x + w - c, y + h, x + c, y + h, lw, line);
+    hr_line(x + c, y + h, x, y + h - c, lw, line);
+    hr_line(x, y + h - c, x, y + c, lw, line);
+    hr_line(x, y + c, x + c, y, lw, line);
+}
+
+static uint32_t hr_mixc(uint32_t a, uint32_t b, int pa)      /* pa % de a sobre b */
+{
+    uint32_t r = (((a >> 16) & 255) * pa + ((b >> 16) & 255) * (100 - pa)) / 100;
+    uint32_t g = (((a >> 8) & 255) * pa + ((b >> 8) & 255) * (100 - pa)) / 100;
+    uint32_t bl = ((a & 255) * pa + (b & 255) * (100 - pa)) / 100;
+    return 0xFF000000u | (r << 16) | (g << 8) | bl;
+}
+
+/* sistema segun la extension: etiqueta y color (MD azul, SMS rojo, GG verde) */
+static const char *hr_rom_sys(const char *name, uint32_t *col)
+{
+    const char *d = strrchr(name, '.');
+    if (d && hr_ieq(d, ".sms")) { *col = 0xFFDC4646u; return "SMS"; }
+    if (d && hr_ieq(d, ".gg"))  { *col = 0xFF3CBE8Cu; return "GG"; }
+    if (d && hr_ieq(d, ".sg"))  { *col = 0xFFDC4646u; return "SG"; }
+    if (d && hr_ieq(d, ".zip")) { *col = 0xFF8C96C8u; return "ZIP"; }
+    *col = 0xFF3C8CFFu;
+    return "MD";
+}
+
 static void hr_rom_draw(int sel, int top, int vis)
 {
-    int i, x0 = 120, y0 = 156, w = 620, h = 50, g = 6, fx = 780, fy = 156, fw = 380, fh = 8 * 56 - 6, ax = fx + 34, ay = fy + 40, cy;
-    char sub[64], t[200], fit[200], base[ROM_NAMELEN];
+    enum { LX = 120, LW = 620, LH = 46, LG = 7, LY = 150 };
+    int i, fx = 790, fy = 118, fw = 370, fh = 518, ax = 819, ay = 140, cy;
+    char sub[96], t[200], fit[200], base[ROM_NAMELEN];
     hr_begin();
-    snprintf(sub, sizeof sub, "USRDIR/roms  -  %d ROM%s", g_nroms, g_nroms == 1 ? "" : "s");
+    snprintf(sub, sizeof sub, "USRDIR/roms  -  %d ROM%s  -  %d / %d", g_nroms, g_nroms == 1 ? "" : "s", g_nroms ? sel + 1 : 0, g_nroms);
     hr_head("ELEGIR ROM", sub);
     if (g_nroms == 0) {
         HrBtn bt[1] = { { 1, "VOLVER" } };
@@ -9942,40 +9984,67 @@ static void hr_rom_draw(int sel, int top, int vis)
         return;
     }
     for (i = 0; i < vis && top + i < g_nroms; i++) {
-        int k = top + i, y = y0 + i * (h + g), s = k == sel;
-        hr_card(x0, y, w, h, 12, s);
+        int k = top + i, y = LY + i * (LH + LG), s = k == sel;
+        int x0 = LX + (s ? 14 : 0), w = LW - (s ? 14 : 0), tw, nmw;
+        uint32_t sc;
+        const char *sys = hr_rom_sys(g_roms[k].name, &sc);
+        hr_card(x0, y, w, LH, 12, s);
+        /* insignia con el numero */
+        hr_oct(x0 + 8, y + 7, 40, LH - 14, 7, s ? HC_CY : 0xFF16225Au, 0, 0);
+        snprintf(t, sizeof t, "%02d", (k + 1) % 100);
+        hr_text(HF_OM14, x0 + 28, y + LH / 2, t, s ? 0xFF080C28u : 0xFF96AFEBu, "cm", 0);
+        /* etiqueta del sistema */
+        tw = 56;
+        hr_oct(LX + LW - 8 - tw, y + 9, tw, LH - 18, 6, s ? sc : hr_mixc(sc, 0xFF090C28u, 28), sc, 1);
+        hr_text(HF_OM14, LX + LW - 8 - tw / 2, y + LH / 2, sys, HC_WHITE, "cm", 0);
+        /* nombre */
+        nmw = (LX + LW - 8 - tw - 14) - (x0 + 64);
         hr_rom_base(g_roms[k].name, base, sizeof base);
-        hr_fit(s ? HF_OB17 : HF_OM16, base, w - 60, fit, sizeof fit);
-        hr_text(s ? HF_OB17 : HF_OM16, x0 + 30, y + h / 2, fit, s ? HC_WHITE : HC_SIL, "lm", 0);
+        hr_fit(s ? HF_OB17 : HF_OM16, base, nmw, fit, sizeof fit);
+        hr_text(s ? HF_OB17 : HF_OM16, x0 + 64, y + LH / 2, fit, s ? HC_WHITE : HC_SIL, "lm", 0);
     }
-    if (top > 0) hr_tri(760, y0 + 14, 12, 0, HC_CY);
-    if (top + vis < g_nroms) hr_tri(760, y0 + vis * (h + g) - g - 14, 12, 1, HC_CY);
-    hr_card(fx, fy, fw, fh, 22, 0);
+    if (g_nroms > vis) {                                            /* riel de desplazamiento segmentado */
+        int seg = 10, a = top * seg / g_nroms, b = ((top + vis) * seg + g_nroms - 1) / g_nroms - 1;
+        for (i = 0; i < seg; i++) {
+            int yy = LY + i * ((vis * (LH + LG) - LG) / seg);
+            hr_rect(752, yy, 5, (vis * (LH + LG) - LG) / seg - 8, (i >= a && i <= b) ? HC_CY : 0xFF1E2D64u);
+        }
+    }
+    /* panel de la caratula: marco octogonal doble */
+    hr_oct(fx, fy, fw, fh, 22, HC_CARD, HC_LINE, 2);
+    hr_oct(fx + 8, fy + 8, fw - 16, fh - 16, 16, 0, 0xFF283C82u, 1);
     hr_rom_base(g_roms[sel].name, base, sizeof base);
+    hr_rect(ax, ay, HR_COV_W, HR_COV_H, 0xFF02050Eu);
     if (g_cov_state == 1) {
         int px = ax + (HR_COV_W - g_cov_w) / 2, py = ay + (HR_COV_H - g_cov_h) / 2, yy, xx;
-        hr_rect_a(px + 4, py + 8, g_cov_w, g_cov_h, 0xFF000000u, 120);
         for (yy = 0; yy < g_cov_h; yy++)
             for (xx = 0; xx < g_cov_w; xx++) g_hr[(py + yy) * HR_W + px + xx] = g_cov_pix[yy * HR_COV_W + xx];
     } else if (g_cov_state == 2) {
-        hr_text(HF_OM16, ax + HR_COV_W / 2, ay + HR_COV_H / 2 - 12, "SIN CARÁTULA", HC_DIM, "cm", 0);
-        hr_text(HF_MS13, ax + HR_COV_W / 2, ay + HR_COV_H / 2 + 16, "Pon un PNG con el nombre de abajo", HC_DIM, "cm", 0);
+        hr_text(HF_OM16, ax + HR_COV_W / 2, ay + HR_COV_H / 2 - 22, "SIN CARÁTULA", HC_DIM, "cm", 0);
+        hr_text(HF_MS13, ax + HR_COV_W / 2, ay + HR_COV_H / 2 + 6, "Pon un PNG de hasta 312 x 400 en", HC_DIM, "cm", 0);
+        snprintf(t, sizeof t, "covers/%s.png", base);
+        hr_fit(HF_MS13, t, HR_COV_W - 24, fit, sizeof fit);
+        hr_text(HF_MS13, ax + HR_COV_W / 2, ay + HR_COV_H / 2 + 30, fit, HC_CY, "cm", 0);
     } else if (g_cov_state == 3) {
         hr_text(HF_OM14, ax + HR_COV_W / 2, ay + HR_COV_H / 2 - 8, "NO PUDE MOSTRARLA", HC_WARN, "cm", 0);
         hr_fit(HF_MS13, g_cov_err, 300, fit, sizeof fit);
         hr_text(HF_MS13, ax + HR_COV_W / 2, ay + HR_COV_H / 2 + 16, fit, HC_DIM, "cm", 0);
     }
-    cy = ay + HR_COV_H + 34;
-    hr_fit(HF_OB17, base, fw - 40, fit, sizeof fit);
-    hr_text(HF_OB17, fx + fw / 2, cy, fit, HC_WHITE, "cm", 0);
+    {   /* esquinas tipo mira alrededor de la caratula */
+        int L = 26, o = 6, x1 = ax + HR_COV_W, y1 = ay + HR_COV_H;
+        hr_line(ax - o, ay - o, ax - o + L, ay - o, 3, HC_CY);       hr_line(ax - o, ay - o, ax - o, ay - o + L, 3, HC_CY);
+        hr_line(x1 + o, ay - o, x1 + o - L, ay - o, 3, HC_CY);       hr_line(x1 + o, ay - o, x1 + o, ay - o + L, 3, HC_CY);
+        hr_line(ax - o, y1 + o, ax - o + L, y1 + o, 3, HC_CY);       hr_line(ax - o, y1 + o, ax - o, y1 + o - L, 3, HC_CY);
+        hr_line(x1 + o, y1 + o, x1 + o - L, y1 + o, 3, HC_CY);       hr_line(x1 + o, y1 + o, x1 + o, y1 + o - L, 3, HC_CY);
+    }
+    /* placa con nombre, tamano y CRC */
+    cy = ay + HR_COV_H + 20;
+    hr_oct(812, cy, 326, 56, 12, HC_SEL, HC_CY, 2);
+    hr_fit(HF_OB17, base, 296, fit, sizeof fit);
+    hr_text(HF_OB17, 975, cy + 19, fit, HC_WHITE, "cm", 0);
     if (g_roms[sel].has_crc) snprintf(t, sizeof t, "%u KB  -  CRC %08X", (unsigned)((g_roms[sel].size + 512) / 1024), (unsigned)g_roms[sel].crc);
     else snprintf(t, sizeof t, "%u KB  -  CRC ........", (unsigned)((g_roms[sel].size + 512) / 1024));
-    hr_text(HF_MS14, fx + fw / 2, cy + 28, t, HC_DIM, "cm", 0);
-    snprintf(t, sizeof t, "%d / %d", sel + 1, g_nroms);
-    hr_text(HF_OM14, fx + fw / 2, cy + 52, t, HC_CY, "cm", 0);
-    snprintf(t, sizeof t, "covers/%s.png", base);
-    hr_fit(HF_MS13, t, fw - 40, fit, sizeof fit);
-    hr_text(HF_MS13, fx + fw / 2, cy + 78, fit, HC_DIM, "cm", 0);
+    hr_text(HF_MS13, 975, cy + 42, t, HC_SIL, "cm", 0);
     {
         HrBtn bt[2] = { { 0, "JUGAR" }, { 1, "VOLVER" } };
         hr_btns(bt, 2, "IZQ / DER: saltar 10");
@@ -10802,7 +10871,7 @@ static void cheats_menu(char *note, size_t cap)
  * g_pick_* y devuelve 1; la partida sigue en marcha por debajo (ver gsw_ask_host). */
 static int ui_rom_select_hr(int pick_only)
 {
-    enum { VIS = 8 };
+    enum { VIS = 9 };
     int sel = 0, top = 0, i, last_sel = -1, hold = 0;
     uint32_t ka = now_ms();
     g_stage = "elegir-rom";
@@ -10975,7 +11044,7 @@ static void ui_show(const char *l1, const char *l2, const char *l3)
 {
     if (hr_usable()) { hr_show_draw(l1, l2, l3); present(); return; }
     ui_clear();
-    ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+    ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
     if (l1) ui_center(90, l1, 1, 0xFFFFFFFF);
     if (l2) ui_center(110, l2, 1, 0xFFC0C0FF);
     if (l3) ui_center(130, l3, 1, 0xFFC0C0FF);
@@ -11284,7 +11353,7 @@ static int ui_menu(void)
             else return modes[g_menu_sel];
         }
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         if (g_rom) {
             fit_name(nm, sizeof nm, g_rom_name, 34);
@@ -11350,7 +11419,7 @@ if (hr_usable()) {
             hr_code_draw(d, pos, saved);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
         ui_center(60, "ESCRIBE EL CODIGO DEL HOST", 1, 0xFFFFFFFF);
         for (i = 0; i < 10; i++) {
             char c[2] = { (char)('0' + d[i]), 0 };
@@ -11469,7 +11538,7 @@ if (hr_usable()) {
             hr_host_draw(code, l2, l3, col3, g_one);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
         ui_center(64, g_one ? "SALA 1 VS 1 - TU CODIGO:" : "SALA 2 VS 2 - TU CODIGO:", 1, 0xFFFFFFFF);
         { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
         ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
@@ -11576,7 +11645,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("MegaGenesis v0.3.1 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
+    logf_("MegaGenesis v0.3.2 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
@@ -11745,7 +11814,7 @@ int main(int argc, char **argv)
         static const char *items[3] = { "SOLO - 2 MANDOS", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
         int i;
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         for (i = 0; i < 3; i++) {
             char line[40];
@@ -11757,7 +11826,7 @@ int main(int argc, char **argv)
             char code[20];
             code_encode(((uint32_t)181 << 24) | (45u << 16) | (200u << 8) | 17u, 7777, code);
             ui_clear();
-            ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
+            ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
             ui_center(64, "TU CODIGO DE SALA:", 1, 0xFFFFFFFF);
             { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
             ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
