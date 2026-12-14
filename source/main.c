@@ -227,7 +227,7 @@ static void logf_(const char *fmt, ...)
 }
 
 /* ------------------------------------------------------------------ */
-/* v0.2.1: medidor de rendimiento. Cada ~2 s escribe en silversky.log una linea "rend:" con el tiempo medio por   */
+/* v0.2.1: medidor de rendimiento. Cada ~2 s escribe en megagenesis.log una linea "rend:" con el tiempo medio por   */
 /* cuadro (en ms) de cada parte. Un cuadro de 60 fps dura 16,67 ms: si "trabajo" pasa de eso, la consola no llega. */
 /*   nucleo = emulacion pura (CPU/PPU/audio del SNES)   video = convertir la imagen del nucleo a 32 bits            */
 /*   hash   = suma de control de la imagen (solo sirve para detectar desincronia online)                           */
@@ -342,7 +342,7 @@ static uint32_t fnv_u32(uint32_t h, uint32_t v)
 
 static void pump(void);   /* atiende al sistema (boton PS, etc.) */
 
-/* Latido: cada ~2 s escribe en silversky.log en que fase esta el programa. Si la consola se
+/* Latido: cada ~2 s escribe en megagenesis.log en que fase esta el programa. Si la consola se
  * cuelga, la ultima linea del log dice cuando y en que fase paso. */
 static const char *g_stage = "inicio";
 static uint32_t    g_hb;
@@ -5953,7 +5953,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.1", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -9824,7 +9824,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.1", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -10449,25 +10449,74 @@ static char  g_cht_base[ROM_NAMELEN];
 
 static int cht_hex(char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); }
 
-/* deja el codigo como lo espera Snes9x (mayusculas, sin espacios, PAR "7E0DBE:09" -> "7E0DBE09"). 1 = valido. */
+static int g_cht_md = 1;     /* v0.3.1: 1 = Mega Drive/Genesis, 0 = Master System / Game Gear / SG-1000 (cada familia usa otros formatos) */
+
+/* v0.3.1: decide la familia con la cabecera de la ROM cargada ("SEGA" en 0x100 = Mega Drive; "TMR SEGA" = Master System/Game Gear) */
+static int cht_family_md(void)
+{
+    const char *n = g_rom_name, *dot = strrchr(g_rom_name, '.');
+    if (g_rom && g_romsz > 0x110 && (!memcmp(g_rom + 0x100, "SEGA", 4) || !memcmp(g_rom + 0x101, "SEGA", 4))) return 1;
+    if (g_rom && g_romsz > 0x8000 && !memcmp(g_rom + 0x7FF0, "TMR SEGA", 8)) return 0;
+    if (g_rom && g_romsz > 0x4000 && !memcmp(g_rom + 0x3FF0, "TMR SEGA", 8)) return 0;
+    if (g_rom && g_romsz > 0x2000 && !memcmp(g_rom + 0x1FF0, "TMR SEGA", 8)) return 0;
+    (void)n;
+    if (dot && (hr_ieq(dot, ".sms") || hr_ieq(dot, ".gg") || hr_ieq(dot, ".sg"))) return 0;
+    return 1;
+}
+
+static int cht_gg_ok(char c) { return c != 0 && strchr("ABCDEFGHJKLMNPRSTVWXYZ0123456789", c) != NULL; }
+
+/* Deja el codigo como lo entiende Genesis Plus GX (mayusculas, sin espacios, conservando '-' y ':'). 1 = valido para esa familia.
+ *  Mega Drive : Game Genie XXXX-XXXX, Action Replay XXXXXX:XXXX (tambien XXXXXXXXXX y XXXXXX:XX)
+ *  SMS / GG   : Game Genie XXX-XXX-XXX o XXX-XXX, Action Replay XXXX-XXXX, Fusion RAM XXXX:XX, Fusion ROM XXXXXX:XX */
 static int cht_norm(const char *in, char *out, size_t cap)
 {
     size_t n = 0, i;
     int allhex = 1;
     for (; *in && n + 1 < cap; in++) {
         char c = *in;
-        if (c == ' ' || c == '\t' || c == ':') continue;
+        if (c == ' ' || c == '\t' || c == '\r') continue;
         if (c >= 'a' && c <= 'z') c = (char)(c - 32);
         out[n++] = c;
     }
     out[n] = 0;
     for (i = 0; i < n; i++) if (!cht_hex(out[i])) allhex = 0;
-    if (n == 9 && out[4] == '-') {                              /* Game Genie */
+    if (g_cht_md) {
+        if (n == 9 && out[4] == '-') {                          /* Game Genie */
+            for (i = 0; i < 9; i++) if (i != 4 && !cht_gg_ok(out[i])) return 0;
+            return 1;
+        }
+        if (n == 10 && allhex) {                                /* Action Replay sin ':' -> se le pone */
+            memmove(out + 7, out + 6, 4); out[6] = ':'; out[11] = 0;
+            return 1;
+        }
+        if (n == 9 && out[6] == ':') {                          /* Action Replay con dato de 1 byte -> XXXXXX:00DD */
+            for (i = 0; i < 9; i++) if (i != 6 && !cht_hex(out[i])) return 0;
+            memmove(out + 9, out + 7, 3); out[7] = '0'; out[8] = '0'; out[11] = 0;
+            return 1;
+        }
+        if (n == 11 && out[6] == ':') {                         /* Action Replay */
+            for (i = 0; i < 11; i++) if (i != 6 && !cht_hex(out[i])) return 0;
+            return 1;
+        }
+        return 0;
+    }
+    if ((n == 7 || n == 11) && out[3] == '-' && (n == 7 || out[7] == '-')) {     /* Game Genie */
+        for (i = 0; i < n; i++) if (i != 3 && i != 7 && !cht_hex(out[i])) return 0;
+        return 1;
+    }
+    if (n == 9 && out[4] == '-') {                              /* Action Replay */
         for (i = 0; i < 9; i++) if (i != 4 && !cht_hex(out[i])) return 0;
         return 1;
     }
-    if (n == 8 && allhex) return 1;                             /* Pro Action Replay */
-    if (n == 14 && allhex) return 1;                            /* Gold Finger */
+    if (n == 7 && out[4] == ':') {                              /* Fusion RAM */
+        for (i = 0; i < 7; i++) if (i != 4 && !cht_hex(out[i])) return 0;
+        return 1;
+    }
+    if (n == 9 && out[6] == ':') {                              /* Fusion ROM */
+        for (i = 0; i < 9; i++) if (i != 6 && !cht_hex(out[i])) return 0;
+        return 1;
+    }
     return 0;
 }
 
@@ -10567,6 +10616,7 @@ static void cheats_load(void)
     uint8_t *buf = NULL;
     size_t bs = 0;
     snprintf(g_cht_rom, sizeof g_cht_rom, "%s", g_rom_name);
+    g_cht_md = cht_family_md();
     g_cht_n = 0; g_cht_file[0] = 0;
     hr_rom_base(g_rom_name, g_cht_base, sizeof g_cht_base);
     snprintf(path, sizeof path, "%s/cheats", g_dir);
@@ -10637,7 +10687,7 @@ static void cheats_save_on(void)
     rename(tmp, path);
 }
 
-/* pone en el nucleo los trucos activos (indices seguidos 0,1,2...: Snes9x ignora los desordenados). Devuelve cuantos codigos. */
+/* pone en el nucleo los trucos activos (indices seguidos 0,1,2...: el nucleo los quiere seguidos). Devuelve cuantos codigos. */
 static int cheats_apply(void)
 {
     int i, idx = 0;
@@ -10925,7 +10975,7 @@ static void ui_show(const char *l1, const char *l2, const char *l3)
 {
     if (hr_usable()) { hr_show_draw(l1, l2, l3); present(); return; }
     ui_clear();
-    ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+    ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
     if (l1) ui_center(90, l1, 1, 0xFFFFFFFF);
     if (l2) ui_center(110, l2, 1, 0xFFC0C0FF);
     if (l3) ui_center(130, l3, 1, 0xFFC0C0FF);
@@ -11234,7 +11284,7 @@ static int ui_menu(void)
             else return modes[g_menu_sel];
         }
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         if (g_rom) {
             fit_name(nm, sizeof nm, g_rom_name, 34);
@@ -11300,7 +11350,7 @@ if (hr_usable()) {
             hr_code_draw(d, pos, saved);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
         ui_center(60, "ESCRIBE EL CODIGO DEL HOST", 1, 0xFFFFFFFF);
         for (i = 0; i < 10; i++) {
             char c[2] = { (char)('0' + d[i]), 0 };
@@ -11419,7 +11469,7 @@ if (hr_usable()) {
             hr_host_draw(code, l2, l3, col3, g_one);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
         ui_center(64, g_one ? "SALA 1 VS 1 - TU CODIGO:" : "SALA 2 VS 2 - TU CODIGO:", 1, 0xFFFFFFFF);
         { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
         ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
@@ -11520,13 +11570,13 @@ static void app_prepare(const char *argv0)
     }
     {
         char p[300], q[300];
-        snprintf(p, sizeof p, "%s/silversky.log", g_dir);
-        snprintf(q, sizeof q, "%s/silversky.old.log", g_dir);
+        snprintf(p, sizeof p, "%s/megagenesis.log", g_dir);
+        snprintf(q, sizeof q, "%s/megagenesis.old.log", g_dir);
         remove(q);
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("MegaGenesis v0.3 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
+    logf_("MegaGenesis v0.3.1 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
@@ -11695,7 +11745,7 @@ int main(int argc, char **argv)
         static const char *items[3] = { "SOLO - 2 MANDOS", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
         int i;
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         for (i = 0; i < 3; i++) {
             char line[40];
@@ -11707,7 +11757,7 @@ int main(int argc, char **argv)
             char code[20];
             code_encode(((uint32_t)181 << 24) | (45u << 16) | (200u << 8) | 17u, 7777, code);
             ui_clear();
-            ui_center(20, "MEGAGENESIS V0.3", 2, 0xFFFFD040);
+            ui_center(20, "MEGAGENESIS V0.3.1", 2, 0xFFFFD040);
             ui_center(64, "TU CODIGO DE SALA:", 1, 0xFFFFFFFF);
             { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
             ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
