@@ -5953,7 +5953,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.2", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -7205,7 +7205,7 @@ static int read_rom_file(const char *path, uint8_t **buf, size_t *size, char *in
 /* ------------------------------------------------------------------ */
 /* Selector de ROMs (v1.7): USRDIR/roms/, reconocidas por su cabecera  */
 /* ------------------------------------------------------------------ */
-typedef struct { char name[ROM_NAMELEN]; uint32_t size; uint32_t crc; int has_crc; } RomEnt;   /* v1.9: tamano y CRC32 (el CRC se calcula al detenerse el cursor) */
+typedef struct { char name[ROM_NAMELEN]; uint32_t size; uint32_t crc; int has_crc; int sys; int sys_sure; } RomEnt;   /* v1.9: tamano y CRC32 (el CRC se calcula al detenerse el cursor) */
 static RomEnt g_roms[ROM_MAX];
 static int    g_nroms;
 
@@ -7238,6 +7238,32 @@ static int is_snes_file(const char *path)
            !name_cmp(dot, ".SMS") || !name_cmp(dot, ".GG") || !name_cmp(dot, ".SG");
 }
 
+/* v0.3.3: consola de una ROM: 1 MD, 2 SMS, 3 GG, 4 SG. Primero por la cabecera; si no hay, por la extension (la de dentro si es .zip) */
+static int sega_ext_sys(const char *n)
+{
+    const char *d = strrchr(n, '.');
+    if (!d) return 1;
+    if (!name_cmp(d, ".GG")) return 3;
+    if (!name_cmp(d, ".SMS")) return 2;
+    if (!name_cmp(d, ".SG")) return 4;
+    return 1;
+}
+/* devuelve 1 si la cabecera lo confirma */
+static int sega_detect(const uint8_t *b, size_t n, const char *hint, int *sys)
+{
+    static const size_t hs[3] = { 0x7FF0, 0x3FF0, 0x1FF0 };
+    int i;
+    if (n >= 0x104 && (!memcmp(b + 0x100, "SEGA", 4) || (b[0x100] == ' ' && !memcmp(b + 0x101, "SEGA", 4)))) { *sys = 1; return 1; }
+    for (i = 0; i < 3; i++)
+        if (n >= hs[i] + 16 && !memcmp(b + hs[i], "TMR SEGA", 8)) {
+            int r = b[hs[i] + 15] >> 4;
+            if (r == 5 || r == 6 || r == 7) { *sys = 3; return 1; }
+            if (r == 3 || r == 4) { *sys = 2; return 1; }
+        }
+    *sys = sega_ext_sys(hint);
+    return 0;
+}
+
 static void roms_scan(void)
 {
     char dir[300], path[420];
@@ -7260,13 +7286,25 @@ static void roms_scan(void)
             g_roms[g_nroms].size = stat(path, &st) == 0 ? (uint32_t)st.st_size : 0;
             g_roms[g_nroms].crc = 0;
             g_roms[g_nroms].has_crc = 0;
+            g_roms[g_nroms].sys = sega_ext_sys(e->d_name);
+            g_roms[g_nroms].sys_sure = 0;
+            if (!path_is_zip(path)) {
+                FILE *hf = fopen(path, "rb");
+                if (hf) {
+                    static uint8_t hb[0x8010];
+                    size_t hn = fread(hb, 1, sizeof hb, hf);
+                    fclose(hf);
+                    g_roms[g_nroms].sys_sure = sega_detect(hb, hn, e->d_name, &g_roms[g_nroms].sys);
+                }
+            }
             if (path_is_zip(path)) {              /* v0.3.2: el tamano que se muestra es el de la ROM de dentro */
                 uint8_t *zb = NULL;
                 size_t zn = 0, dp, cs, us;
                 int me, okz = 0;
                 uint32_t c32;
                 if (read_whole_file(path, &zb, &zn)) {
-                    if (zip_find(zb, zn, &dp, &cs, &us, &me, &c32, NULL, 0)) { g_roms[g_nroms].size = (uint32_t)us; okz = 1; }
+                    { char inn[260]; inn[0] = 0;
+                      if (zip_find(zb, zn, &dp, &cs, &us, &me, &c32, inn, sizeof inn)) { g_roms[g_nroms].size = (uint32_t)us; okz = 1; g_roms[g_nroms].sys = sega_ext_sys(inn); } }
                     free(zb);
                 }
                 if (!okz) { logf_("roms: %s no trae una ROM de Sega dentro: no se lista", e->d_name); continue; }
@@ -9824,7 +9862,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.2", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -9955,13 +9993,11 @@ static uint32_t hr_mixc(uint32_t a, uint32_t b, int pa)      /* pa % de a sobre 
 }
 
 /* sistema segun la extension: etiqueta y color (MD azul, SMS rojo, GG verde) */
-static const char *hr_rom_sys(const char *name, uint32_t *col)
+static const char *hr_rom_sys(int sys, uint32_t *col)
 {
-    const char *d = strrchr(name, '.');
-    if (d && hr_ieq(d, ".sms")) { *col = 0xFFDC4646u; return "SMS"; }
-    if (d && hr_ieq(d, ".gg"))  { *col = 0xFF3CBE8Cu; return "GG"; }
-    if (d && hr_ieq(d, ".sg"))  { *col = 0xFFDC4646u; return "SG"; }
-    if (d && hr_ieq(d, ".zip")) { *col = 0xFF8C96C8u; return "ZIP"; }
+    if (sys == 2) { *col = 0xFFDC4646u; return "SMS"; }
+    if (sys == 3) { *col = 0xFF3CBE8Cu; return "GG"; }
+    if (sys == 4) { *col = 0xFFDC4646u; return "SG"; }
     *col = 0xFF3C8CFFu;
     return "MD";
 }
@@ -9987,7 +10023,7 @@ static void hr_rom_draw(int sel, int top, int vis)
         int k = top + i, y = LY + i * (LH + LG), s = k == sel;
         int x0 = LX + (s ? 14 : 0), w = LW - (s ? 14 : 0), tw, nmw;
         uint32_t sc;
-        const char *sys = hr_rom_sys(g_roms[k].name, &sc);
+        const char *sys = hr_rom_sys(g_roms[k].sys, &sc);
         hr_card(x0, y, w, LH, 12, s);
         /* insignia con el numero */
         hr_oct(x0 + 8, y + 7, 40, LH - 14, 7, s ? HC_CY : 0xFF16225Au, 0, 0);
@@ -10923,12 +10959,17 @@ static int ui_rom_select_hr(int pick_only)
             if (sel != last_sel) { last_sel = sel; hold = 0; g_cov_state = 0; }
             else if (hold < 1000) hold++;
             if (hold == 12) {
-                if (!g_roms[sel].has_crc) {
+                if (!g_roms[sel].has_crc || !g_roms[sel].sys_sure) {
                     uint8_t *b = NULL;
                     size_t bs = 0;
-                    char rp[420];
+                    char rp[420], inn[260];
+                    inn[0] = 0;
                     snprintf(rp, sizeof rp, "%s/roms/%s", g_dir, g_roms[sel].name);
-                    if (read_rom_file(rp, &b, &bs, NULL, 0)) { g_roms[sel].crc = snes_crc(b, bs); g_roms[sel].has_crc = 1; free(b); }
+                    if (read_rom_file(rp, &b, &bs, inn, sizeof inn)) {
+                        g_roms[sel].crc = snes_crc(b, bs); g_roms[sel].has_crc = 1;
+                        g_roms[sel].sys_sure = sega_detect(b, bs, inn[0] ? inn : g_roms[sel].name, &g_roms[sel].sys);
+                        free(b);
+                    }
                 }
                 hr_cov_load(g_roms[sel].name);       /* la caratula se carga cuando el cursor se queda quieto (no al pasar rapido) */
             }
@@ -11044,7 +11085,7 @@ static void ui_show(const char *l1, const char *l2, const char *l3)
 {
     if (hr_usable()) { hr_show_draw(l1, l2, l3); present(); return; }
     ui_clear();
-    ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+    ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
     if (l1) ui_center(90, l1, 1, 0xFFFFFFFF);
     if (l2) ui_center(110, l2, 1, 0xFFC0C0FF);
     if (l3) ui_center(130, l3, 1, 0xFFC0C0FF);
@@ -11135,9 +11176,14 @@ static int ui_rom_select(int pick_only)
             if (hold == 12 && !g_roms[sel].has_crc) {
                 uint8_t *b = NULL;
                 size_t bs = 0;
-                char rp[420];
+                char rp[420], inn[260];
+                inn[0] = 0;
                 snprintf(rp, sizeof rp, "%s/roms/%s", g_dir, g_roms[sel].name);
-                if (read_rom_file(rp, &b, &bs, NULL, 0)) { g_roms[sel].crc = snes_crc(b, bs); g_roms[sel].has_crc = 1; free(b); }
+                if (read_rom_file(rp, &b, &bs, inn, sizeof inn)) {
+                    g_roms[sel].crc = snes_crc(b, bs); g_roms[sel].has_crc = 1;
+                    g_roms[sel].sys_sure = sega_detect(b, bs, inn[0] ? inn : g_roms[sel].name, &g_roms[sel].sys);
+                    free(b);
+                }
             }
         }
         ui_clear();
@@ -11353,7 +11399,7 @@ static int ui_menu(void)
             else return modes[g_menu_sel];
         }
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         if (g_rom) {
             fit_name(nm, sizeof nm, g_rom_name, 34);
@@ -11419,7 +11465,7 @@ if (hr_usable()) {
             hr_code_draw(d, pos, saved);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
         ui_center(60, "ESCRIBE EL CODIGO DEL HOST", 1, 0xFFFFFFFF);
         for (i = 0; i < 10; i++) {
             char c[2] = { (char)('0' + d[i]), 0 };
@@ -11538,7 +11584,7 @@ if (hr_usable()) {
             hr_host_draw(code, l2, l3, col3, g_one);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
         ui_center(64, g_one ? "SALA 1 VS 1 - TU CODIGO:" : "SALA 2 VS 2 - TU CODIGO:", 1, 0xFFFFFFFF);
         { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
         ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
@@ -11645,7 +11691,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("MegaGenesis v0.3.2 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
+    logf_("MegaGenesis v0.3.3 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
@@ -11814,7 +11860,7 @@ int main(int argc, char **argv)
         static const char *items[3] = { "SOLO - 2 MANDOS", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
         int i;
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         for (i = 0; i < 3; i++) {
             char line[40];
@@ -11826,7 +11872,7 @@ int main(int argc, char **argv)
             char code[20];
             code_encode(((uint32_t)181 << 24) | (45u << 16) | (200u << 8) | 17u, 7777, code);
             ui_clear();
-            ui_center(20, "MEGAGENESIS V0.3.2", 2, 0xFFFFD040);
+            ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
             ui_center(64, "TU CODIGO DE SALA:", 1, 0xFFFFFFFF);
             { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
             ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
