@@ -33,6 +33,7 @@
 #include <ppu-types.h>
 #include <malloc.h>
 #include <sys/process.h>
+#include <lv2/process.h>
 #include <sys/thread.h>
 #include <sys/systime.h>
 #include <io/pad.h>
@@ -5953,7 +5954,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -6794,6 +6795,9 @@ static void pump(void) { sysUtilCheckCallback(); au_pump(); }
 
 static void exit_cb(void)
 {
+    static int done;
+    if (done) return;
+    done = 1;
     sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
     au_close();
     if (g_ctx) { gcmSetWaitFlip(g_ctx); rsxFinish(g_ctx, 1); }
@@ -9862,7 +9866,7 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.3", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
@@ -9896,8 +9900,8 @@ static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
     hr_card(x0, 584, 2 * tw + gx, 44, 12, 0);
     hr_text(HF_MS15, 640, 606, !has_rom && sel != 0 && sel != 5 ? "Primero elige una ROM (ELEGIR ROM)" : descs[sel], HC_TXT, "cm", 0);
     {
-        HrBtn bt[2] = { { 0, "ACEPTAR" }, { 1, "SALIR AL XMB" } };
-        hr_btns(bt, 2, NULL);
+        HrBtn bt[3] = { { 0, "ACEPTAR" }, { 1, "SALIR AL XMB" }, { 3, "IR A..." } };
+        hr_btns(bt, 3, NULL);
     }
 }
 
@@ -11036,6 +11040,99 @@ static int ui_menu4_hr(void)
     return -1;
 }
 
+
+/* ---- IR A OTRO EMULADOR (cuadrado en el menu principal): lanza el EBOOT.BIN de otra app de Alex instalada en la PS3 ---- */
+typedef struct { const char *id; const char *name; const char *sub; } GoApp;
+static const GoApp g_goapps[6] = {
+    { "NESN00001", "NESNET", "NES" }, { "SILV00001", "SILVERSKY", "SNES" }, { "KATA00001", "KATARI", "ATARI 2600" },
+    { "ARCA00001", "ARCADE STATION", "ARCADE" }, { "MEGA00001", "MEGAGENESIS", "SEGA" }, { "NOVA00001", "NOVASYNC", "ARCHIVOS" }
+};
+static char g_goto_path[128];
+static char g_goto_name[32];
+static int go_root_stat(const char *id, char *out, size_t cap)
+{
+    struct stat st;
+    const char *root = "/dev_hdd0/game";
+#ifdef NESNET_HOST
+    if (getenv("GOTO_ROOT")) root = getenv("GOTO_ROOT");
+#endif
+    snprintf(out, cap, "%s/%s/USRDIR/EBOOT.BIN", root, id);
+    return stat(out, &st) == 0 && S_ISREG(st.st_mode);
+}
+/* llena idx[] con los indices de las otras apps instaladas; devuelve cuantas */
+static int goto_scan(int *idx)
+{
+    int i, n = 0;
+    char p[160];
+    for (i = 0; i < 6; i++) {
+        if (!strcmp(g_goapps[i].id, "MEGA00001")) continue;
+        if (go_root_stat(g_goapps[i].id, p, sizeof p)) idx[n++] = i;
+    }
+    return n;
+}
+static void goto_choose(int appidx)
+{
+    go_root_stat(g_goapps[appidx].id, g_goto_path, sizeof g_goto_path);
+    snprintf(g_goto_name, sizeof g_goto_name, "%s", g_goapps[appidx].name);
+    logf_("ir a: %s (%s)", g_goapps[appidx].name, g_goto_path);
+}
+static void goto_launch(void)
+{
+#ifndef NESNET_HOST
+    const char *argv[2];
+    const char *envp[1];
+    if (!g_goto_path[0]) return;
+    argv[0] = g_goto_path; argv[1] = NULL; envp[0] = NULL;
+    sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
+    sysProcessExitSpawn2(g_goto_path, argv, envp, NULL, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+    /* si llega aqui, no pudo abrirla: la app termina y vuelve al XMB como antes */
+#endif
+}
+
+static void hr_goto_draw(const int *idx, int n, int sel)
+{
+    int i;
+    HrBtn bt[2] = { { 0, "ABRIR" }, { 1, "VOLVER" } };
+    HrBtn b0[1] = { { 1, "VOLVER" } };
+    hr_begin();
+    hr_head("IR A...", "Abre otra de tus apps");
+    if (n == 0) {
+        hr_card(260, 190, 760, 200, 28, 0);
+        hr_text(HF_OB19, 640, 290, "NO HAY OTRAS APPS INSTALADAS", HC_WHITE, "cm", 0);
+    }
+    for (i = 0; i < n; i++) {
+        int y = 170 + i * 78, s = i == sel;
+        hr_card(330 + (s ? 14 : 0), y, 620 - (s ? 14 : 0), 66, 14, s);
+        hr_text(s ? HF_OB17 : HF_OB15, 366 + (s ? 14 : 0), y + 33, g_goapps[idx[i]].name, s ? HC_WHITE : HC_SIL, "lm", 0);
+        hr_text(HF_MS15, 930, y + 33, g_goapps[idx[i]].sub, s ? HC_CY : HC_TXT, "rm", 0);
+    }
+    hr_rect_a(0, 640, HR_W, 80, 0xFF03061Au, 190);
+    if (n) hr_btns(bt, 2, NULL); else hr_btns(b0, 1, NULL);
+}
+
+/* menu "IR A...": 1 = eligio una app (queda en g_goto_path y hay que salir), 0 = volvio */
+static int goto_pick(void)
+{
+    int idx[6], n = goto_scan(idx), sel = 0;
+    g_stage = "ir-a";
+    ui_prime();
+    while (g_running) {
+        uint16_t e;
+        pump();
+        e = ui_edges();
+        if (n > 0 && (e & UI_UP))   sel = (sel + n - 1) % n;
+        if (n > 0 && (e & UI_DOWN)) sel = (sel + 1) % n;
+        if (e & UI_CANCEL) return 0;
+        if (n > 0 && (e & (UI_OK | UI_START))) { goto_choose(idx[sel]); return 1; }
+        hr_goto_draw(idx, n, sel);
+        present();
+#ifdef NESNET_HOST
+        sleep_ms(16);
+#endif
+    }
+    return 0;
+}
+
 static int ui_menu_hr(void)
 {
     static const int modes6[6] = { MODE_ROM, MODE_HOST1, MODE_JOIN1, MODE_SOLO, -2, MODE_OPT };
@@ -11058,6 +11155,11 @@ static int ui_menu_hr(void)
             sel = grid[gr][gc];
         }
         g_menu_sel = to_old[sel];
+        if (e & UI_SQUARE) {
+            if (goto_pick()) { g_running = 0; return -1; }
+            ui_prime();
+            g_stage = "menu";
+        }
         if (e & UI_CANCEL) {
             logf_("salida al XMB pedida con O en el menu principal");
             g_running = 0;
@@ -11085,7 +11187,7 @@ static void ui_show(const char *l1, const char *l2, const char *l3)
 {
     if (hr_usable()) { hr_show_draw(l1, l2, l3); present(); return; }
     ui_clear();
-    ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+    ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
     if (l1) ui_center(90, l1, 1, 0xFFFFFFFF);
     if (l2) ui_center(110, l2, 1, 0xFFC0C0FF);
     if (l3) ui_center(130, l3, 1, 0xFFC0C0FF);
@@ -11399,7 +11501,7 @@ static int ui_menu(void)
             else return modes[g_menu_sel];
         }
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         if (g_rom) {
             fit_name(nm, sizeof nm, g_rom_name, 34);
@@ -11465,7 +11567,7 @@ if (hr_usable()) {
             hr_code_draw(d, pos, saved);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
         ui_center(60, "ESCRIBE EL CODIGO DEL HOST", 1, 0xFFFFFFFF);
         for (i = 0; i < 10; i++) {
             char c[2] = { (char)('0' + d[i]), 0 };
@@ -11584,7 +11686,7 @@ if (hr_usable()) {
             hr_host_draw(code, l2, l3, col3, g_one);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
         ui_center(64, g_one ? "SALA 1 VS 1 - TU CODIGO:" : "SALA 2 VS 2 - TU CODIGO:", 1, 0xFFFFFFFF);
         { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
         ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
@@ -11691,7 +11793,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("MegaGenesis v0.3.3 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
+    logf_("MegaGenesis v0.3.4 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
@@ -11780,7 +11882,7 @@ int main(int argc, const char *argv[])
     }
     platform_init();
     au_open();
-    return app_main(argc > 0 ? argv[0] : NULL);
+    { int rc = app_main(argc > 0 ? argv[0] : NULL); goto_launch(); return rc; }
 }
 #endif
 
@@ -11860,7 +11962,7 @@ int main(int argc, char **argv)
         static const char *items[3] = { "SOLO - 2 MANDOS", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
         int i;
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         for (i = 0; i < 3; i++) {
             char line[40];
@@ -11872,7 +11974,7 @@ int main(int argc, char **argv)
             char code[20];
             code_encode(((uint32_t)181 << 24) | (45u << 16) | (200u << 8) | 17u, 7777, code);
             ui_clear();
-            ui_center(20, "MEGAGENESIS V0.3.3", 2, 0xFFFFD040);
+            ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
             ui_center(64, "TU CODIGO DE SALA:", 1, 0xFFFFFFFF);
             { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
             ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
