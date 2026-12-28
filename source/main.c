@@ -171,6 +171,9 @@ enum { ADP_AUTO = 0, ADP_WAY = 1, ADP_TEAM = 2 };
 static int      g_adapter = 1;            /* 2 vs 2: 0 = sin adaptador (J-Cart), 1 = EA 4-Way Play, 2 = Sega Team Player (lo elige el host) */
 static const char *const adapter_names[3] = { "J-CART / SIN ADAPTADOR", "4-WAY PLAY (EA)", "TEAM PLAYER (SEGA)" };
 static int      g_four;                   /* 1 = partida 2 vs 2 (multitap en el puerto 2), 0 = SOLO con 2 mandos normales */
+static int      g_ladp;                   /* v0.3.5: JUEGO LOCAL: adaptador de ESTE juego (0 = ninguno / J-Cart, 1 = 4-Way Play, 2 = Team Player); el online usa g_adapter, no este */
+static int      g_ladp_pend;              /* v0.3.5: la opcion elegida en el menu R3 (todavia sin aplicar) */
+static int      g_ladp_restart;           /* v0.3.5: 1 = el menu R3 cambio el adaptador: hay que reiniciar el juego con el otro */
 static unsigned g_pixfmt = RETRO_PIXEL_FORMAT_RGB565;
 static uint32_t g_frame_crc;
 /* v0.2.2: la suma de control de cada imagen solo sirve para detectar desincronia ONLINE; en SOLO se omite (costaba ~2,9 ms/cuadro) */
@@ -5954,7 +5957,7 @@ static void hr_btns(const HrBtn *b, int n, const char *hint)
         x = tx + hr_tw(HF_OM16, b[i].label, 0) + 70;
     }
     if (hint && hint[0]) hr_text(HF_MS13, x, 676, hint, HC_DIM, "lm", 0);
-    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.5", HC_DIM, "rm", 0);
 }
 
 /* encabezado de las pantallas internas: titulo grande con subrayado celeste, subtitulo y marca arriba a la derecha */
@@ -6534,7 +6537,7 @@ static u32  g_texoff[2];
 static int  g_texsel;
 static u32  g_texval[2];
 static int  g_zoom = 3;
-static padData g_pd[2];
+static padData g_pd[4];                  /* v0.3.5: 4 mandos (JUEGO LOCAL con adaptador) */
 static uint16_t g_ui_prev;
 
 static void gpu_wait_finish(void)
@@ -8722,7 +8725,43 @@ static int exit_menu(int online)
     return r == 1;
 }
 
-enum { MK_CONT, MK_SAVE, MK_LOAD, MK_RESET, MK_EXIT, MK_CHEATS, MK_GAME, MK_PADS };
+/* v0.3.5: JUEGO LOCAL, adaptador por juego. Archivo USRDIR/adaptador/<CRC32 de la ROM>.<n> (n = 1: 4-Way Play, n = 2: Team Player;
+ * sin archivo = ninguno, 2 mandos normales y J-Cart). Solo vale en el juego local; el online (1 vs 1 y 2 vs 2) no mira estos archivos. */
+static const char *const ladp_names[3] = { "NINGUNO", "4-WAY (EA)", "TEAM PLAYER" };
+static void ladp_path(char *out, size_t cap, int n) { snprintf(out, cap, "%s/adaptador/%08X.%d", g_dir, (unsigned)g_romcrc, n); }
+static int ladp_get(void)
+{
+    char p[420];
+    int n;
+    for (n = 1; n <= 2; n++) {
+        FILE *f;
+        ladp_path(p, sizeof p, n);
+        f = fopen(p, "rb");
+        if (f) { fclose(f); return n; }
+    }
+    return 0;
+}
+static void ladp_set(int v)
+{
+    char p[420], d[420];
+    int n;
+    snprintf(d, sizeof d, "%s/adaptador", g_dir);
+    mkdir(d, 0777);
+    for (n = 1; n <= 2; n++) { ladp_path(p, sizeof p, n); remove(p); }
+    if (v >= 1 && v <= 2) { FILE *f; ladp_path(p, sizeof p, v); f = fopen(p, "wb"); if (f) { fputs("1\n", f); fclose(f); } }
+}
+/* mandos 3 y 4 del juego local (puertos 3 y 4 de la PS3): para el 4-Way Play, el Team Player y los juegos J-Cart */
+static void local_bits_34(uint16_t *a, uint16_t *b, uint32_t frame)
+{
+#ifdef NESNET_HOST
+    *a = script_input(2, frame); *b = script_input(3, frame);
+#else
+    (void)frame;
+    *a = pad_nes_bits(2); *b = pad_nes_bits(3);
+#endif
+}
+
+enum { MK_CONT, MK_SAVE, MK_LOAD, MK_RESET, MK_EXIT, MK_CHEATS, MK_GAME, MK_PADS, MK_ADP };
 static int g_pads_menu = -1;       /* v0.3.9: -1 = la fila "2 EN MANDO 1" no se ofrece; 0/1 = estado que se muestra (solo el host, 1 vs 1 online) */
 static int  g_cht_applied;              /* v0.3.5: 1 = hay trucos puestos en el nucleo */
 static void cheats_session_start(void);
@@ -8760,6 +8799,11 @@ static void hr_solo_draw(const int *kinds, int nk, int sel, int confirm, int onl
         } else if (confirm == MK_EXIT) {
             snprintf(t, sizeof t, "¿Salir de la partida?");
             if (online) { b = "Termina la partida para los dos"; bc = HC_WARN; }
+        } else if (confirm == MK_ADP) {
+            if (g_ladp_pend == 0) snprintf(t, sizeof t, "¿Quitar el adaptador?");
+            else snprintf(t, sizeof t, "¿Usar %s?", ladp_names[g_ladp_pend]);
+            b = "Se reinicia el juego"; bc = HC_WARN;
+            c = "Lo guardado no se borra"; cc = HC_DIM;
         } else if (confirm == MK_SAVE) {
             snprintf(t, sizeof t, "¿Sobrescribir la ranura %d?", g_state_slot + 1);
         } else {
@@ -8795,6 +8839,7 @@ static void hr_solo_draw(const int *kinds, int nk, int sel, int confirm, int onl
             case MK_CHEATS: snprintf(l, sizeof l, "TRUCOS"); break;
             case MK_GAME:  snprintf(l, sizeof l, "CAMBIAR DE JUEGO"); break;
             case MK_PADS:  snprintf(l, sizeof l, "2 EN MANDO 1: %s", g_pads_menu ? "SÍ" : "NO"); break;
+            case MK_ADP:   if (i == sel) snprintf(l, sizeof l, "ADAPTADOR: < %s >", ladp_names[g_ladp_pend]); else snprintf(l, sizeof l, "ADAPTADOR: %s", ladp_names[g_ladp_pend]); break;
             default:       snprintf(l, sizeof l, "SALIR DE LA PARTIDA"); break;
             }
             hr_card(466, y, 348, rh, 12, i == sel);
@@ -8807,6 +8852,7 @@ static void hr_solo_draw(const int *kinds, int nk, int sel, int confirm, int onl
             snprintf(l, sizeof l, "RANURA  %d / %d   (IZQ / DER)", g_state_slot + 1, STATE_SLOTS);
             hr_text(HF_OM13, 640, ty, l, HC_CY, "cm", 0);
         } else if (kinds[sel] == MK_PADS) hr_text(HF_MS14, 640, ty, "Los dos mandos juegan como mando 1 (turnarse)", HC_CY, "cm", 0);
+        else if (kinds[sel] == MK_ADP) hr_text(HF_MS14, 640, ty, g_ladp_pend == g_ladp ? "IZQ / DER: elegir adaptador" : "X: aplicar (reinicia el juego)", HC_CY, "cm", 0);
         else if (kinds[sel] == MK_GAME) hr_text(HF_MS14, 640, ty, "Elige otro juego: cambia para los dos", HC_CY, "cm", 0);
         else if (online) hr_text(HF_MS14, 640, ty, "Reiniciar y salir valen para los dos", HC_DIM, "cm", 0);
     }
@@ -8852,6 +8898,7 @@ static int solo_menu_inner(int online, int host_states)
     kinds[nk++] = MK_CONT;
     if (st) { kinds[nk++] = MK_SAVE; kinds[nk++] = MK_LOAD; }
     if (!online && hr_usable()) kinds[nk++] = MK_CHEATS;     /* v0.3.5: trucos solo en SOLO (y con los menus nuevos) */
+    if (!online) { kinds[nk++] = MK_ADP; g_ladp_pend = g_ladp; }   /* v0.3.5: ADAPTADOR, solo en el juego local */
     if (online && host_states) kinds[nk++] = MK_GAME;          /* v0.3.9: cambiar de juego (solo el host, 1 vs 1 y 2 vs 2) */
     if (online && host_states && g_pads_menu >= 0) kinds[nk++] = MK_PADS;   /* v0.3.9: 2 EN MANDO 1 (solo el host, solo 1 vs 1) */
     kinds[nk++] = MK_RESET; kinds[nk++] = MK_EXIT;
@@ -8877,6 +8924,7 @@ static int solo_menu_inner(int online, int host_states)
             if (e & UI_OK) {
                 if (confirm == MK_RESET) r = 2;
                 else if (confirm == MK_EXIT) r = 1;
+                else if (confirm == MK_ADP) r = 30 + g_ladp_pend;
                 else if (confirm == MK_SAVE) r = 10 + g_state_slot;
                 else r = 20 + g_state_slot;
             } else if (e & UI_CANCEL) confirm = -1;
@@ -8884,6 +8932,10 @@ static int solo_menu_inner(int online, int host_states)
             if (e & UI_UP)   { sel = (sel + nk - 1) % nk; note = NULL; }
             if (e & UI_DOWN) { sel = (sel + 1) % nk; note = NULL; }
             k = kinds[sel];
+            if (k == MK_ADP && (e & (UI_LEFT | UI_RIGHT))) {
+                g_ladp_pend = (g_ladp_pend + ((e & UI_RIGHT) ? 1 : 2)) % 3;
+                note = NULL;
+            }
             if ((k == MK_SAVE || k == MK_LOAD) && (e & (UI_LEFT | UI_RIGHT))) {
                 g_state_slot = (g_state_slot + ((e & UI_RIGHT) ? 1 : STATE_SLOTS - 1)) % STATE_SLOTS;
                 note = NULL;
@@ -8895,6 +8947,7 @@ static int solo_menu_inner(int online, int host_states)
                 else if (k == MK_SAVE) { if (ex[g_state_slot]) confirm = MK_SAVE; else r = 10 + g_state_slot; }
                 else if (k == MK_LOAD) { if (ex[g_state_slot]) confirm = MK_LOAD; else note = "ESA RANURA ESTA VACIA"; }
                 else if (k == MK_GAME) r = 3;
+                else if (k == MK_ADP) { if (g_ladp_pend == g_ladp) note = "ESE ADAPTADOR YA ESTA ACTIVO"; else confirm = MK_ADP; }
                 else if (k == MK_PADS) r = 4;
                 else confirm = k;
             }
@@ -8913,6 +8966,11 @@ if (hr_usable()) {
             } else if (confirm == MK_EXIT) {
                 ui_center(88, "SALIR DE LA PARTIDA?", 1, 0xFFFFFFFF);
                 if (online) ui_center(108, "TERMINA LA PARTIDA PARA LOS DOS", 1, 0xFFFFC040);
+            } else if (confirm == MK_ADP) {
+                snprintf(l, sizeof l, "USAR %s?", ladp_names[g_ladp_pend]);
+                ui_center(88, l, 1, 0xFFFFFFFF);
+                ui_center(108, "SE REINICIA EL JUEGO", 1, 0xFFFFC040);
+                ui_center(120, "LO GUARDADO NO SE BORRA", 1, 0xFFC0C0FF);
             } else if (confirm == MK_SAVE) {
                 snprintf(l, sizeof l, "SOBREESCRIBIR LA RANURA %d?", g_state_slot + 1);
                 ui_center(88, l, 1, 0xFFFFFFFF);
@@ -8935,6 +8993,7 @@ if (hr_usable()) {
                 case MK_CHEATS: snprintf(l, sizeof l, "%s", "TRUCOS"); break;
                 case MK_GAME:  snprintf(l, sizeof l, "%s", "CAMBIAR DE JUEGO"); break;
                 case MK_PADS:  snprintf(l, sizeof l, "2 EN MANDO 1: %s", g_pads_menu ? "SI" : "NO"); break;
+                case MK_ADP:   snprintf(l, sizeof l, "ADAPTADOR: %s", ladp_names[g_ladp_pend]); break;
                 default:       snprintf(l, sizeof l, "%s", "SALIR DE LA PARTIDA"); break;
                 }
                 {
@@ -8947,6 +9006,7 @@ if (hr_usable()) {
             ui_center(172, "ARRIBA/ABAJO + X   O: SEGUIR", 1, 0xFF8080A0);
             if (kinds[sel] == MK_SAVE || kinds[sel] == MK_LOAD) ui_center(184, "IZQ/DER: CAMBIAR DE RANURA", 1, 0xFF8080A0);
             else if (kinds[sel] == MK_PADS) ui_center(184, "LOS DOS MANDOS JUEGAN COMO MANDO 1", 1, 0xFF8080A0);
+            else if (kinds[sel] == MK_ADP) ui_center(184, "IZQ/DER: ELEGIR  X: APLICAR (REINICIA)", 1, 0xFF8080A0);
             else if (kinds[sel] == MK_GAME) ui_center(184, "ELIGE OTRO JUEGO: CAMBIA PARA LOS DOS", 1, 0xFF8080A0);
             else if (online) ui_center(184, "REINICIAR Y SALIR: PARA LOS DOS", 1, 0xFF8080A0);
         }
@@ -9221,6 +9281,11 @@ static int session_loop(int role, int D, uint32_t maxframes)
         if (role != -2 && exit_pressed(0, frame) && !(st_in && st_in_F > frame)) {   /* v0.2.7: con un estado por cargarse en unos cuadros no se abre el menu */
             int xr = solo_menu(role >= 0, role == 0);
             if (xr == 1) { user_exit = 1; logf_("salida pedida por el jugador (R2) en frame %u", (unsigned)frame); goto out; }
+            if (xr >= 30 && xr <= 32 && role == -1) {          /* v0.3.5: ADAPTADOR (solo juego local): se guarda por juego y se reinicia el juego */
+                g_ladp = xr - 30; ladp_set(g_ladp); g_ladp_restart = 1;
+                logf_("adaptador %s para este juego (crc %08X): reinicio el juego", ladp_names[g_ladp], (unsigned)g_romcrc);
+                goto out;
+            }
             if (xr == 4 && role == 0 && g_one) {                 /* v0.3.9: "2 EN MANDO 1" (solo el host): los dos lo aplican en el cuadro F */
                 Msg rq;
                 uint32_t F = frame + (uint32_t)D;
@@ -9284,6 +9349,7 @@ static int session_loop(int role, int D, uint32_t maxframes)
         if (role == -1) {
             uint32_t b = local_bits_pair(0, frame);
             p1 = (uint16_t)(b & 0xFFFF); p2 = (uint16_t)(b >> 16); p3 = p4 = 0;
+            local_bits_34(&p3, &p4, frame);                    /* v0.3.5: mandos 3 y 4 (4-Way, Team Player, J-Cart); un juego normal los ignora */
         } else if (role == -2) {
 #ifdef NESNET_HOST
             uint32_t f0 = frame >= (uint32_t)D ? frame - (uint32_t)D : 0;
@@ -9866,14 +9932,14 @@ static void hr_show_draw(const char *l1, const char *l2, const char *l3)
     if (l1) { hr_fit(HF_OB19, l1, 540, t, sizeof t); hr_text(HF_OB19, 640, 322, t, HC_CY, "cm", 0); }
     if (l2) { hr_fit(HF_MS17, l2, 540, t, sizeof t); hr_text(HF_MS17, 640, 380, t, HC_TXT, "cm", 0); }
     if (l3) { hr_fit(HF_MS15, l3, 540, t, sizeof t); hr_text(HF_MS15, 640, 424, t, HC_DIM, "cm", 0); }
-    hr_text(HF_OM14, 1160, 676, "V0.3.4", HC_DIM, "rm", 0);
+    hr_text(HF_OM14, 1160, 676, "V0.3.5", HC_DIM, "rm", 0);
 }
 
 static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
 {
-    static const char *const names[6] = { "ELEGIR ROM", "CREAR SALA", "UNIRSE A SALA", "SOLO / 2 JUGADORES", "MULTIJUGADOR 2 VS 2", "OPCIONES" };
+    static const char *const names[6] = { "ELEGIR ROM", "CREAR SALA", "UNIRSE A SALA", "JUEGO LOCAL", "MULTIJUGADOR 2 VS 2", "OPCIONES" };
     static const char *const descs[6] = { "Busca un juego en tu carpeta de ROMs", "Crea una sala 1 vs 1 y comparte el código", "Entra a la sala de tu amigo con su código",
-                                           "Juega en esta PS3, hasta 2 mandos", "Dos jugadores por PS3 en línea", "Pantalla, volumen e información de red" };
+                                           "Juega en esta PS3, hasta 4 mandos con adaptador", "Dos jugadores por PS3 en línea", "Pantalla, volumen e información de red" };
     static const int icons[6] = { HI_CART, HI_PLUS, HI_LINK, HI_PAD, HI_FOUR, HI_GEAR };
     static const int cell[6][2] = { { 0, 0 }, { 0, 2 }, { 1, 2 }, { 0, 1 }, { 1, 1 }, { 1, 0 } };     /* v0.3: columna, fila de cada tarjeta (2 columnas x 3 filas) */
     int i, tw = 332, th = 100, gx = 20, gy = 12, x0 = (HR_W - 2 * 332 - 20) / 2, y0 = 244;
@@ -11187,7 +11253,7 @@ static void ui_show(const char *l1, const char *l2, const char *l3)
 {
     if (hr_usable()) { hr_show_draw(l1, l2, l3); present(); return; }
     ui_clear();
-    ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+    ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
     if (l1) ui_center(90, l1, 1, 0xFFFFFFFF);
     if (l2) ui_center(110, l2, 1, 0xFFC0C0FF);
     if (l3) ui_center(130, l3, 1, 0xFFC0C0FF);
@@ -11475,7 +11541,7 @@ static void ui_options(void)
 
 static int ui_menu(void)
 {
-    static const char *items[7] = { "ELEGIR ROM", "SOLO - 2 MANDOS", "CREAR SALA 1 VS 1 (HOST)", "UNIRSE A SALA 1 VS 1",
+    static const char *items[7] = { "ELEGIR ROM", "JUEGO LOCAL", "CREAR SALA 1 VS 1 (HOST)", "UNIRSE A SALA 1 VS 1",
                                     "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2", "OPCIONES" };
     static const int modes[7] = { MODE_ROM, MODE_SOLO, MODE_HOST1, MODE_JOIN1, MODE_HOST, MODE_JOIN, MODE_OPT };   /* mismo orden que items */
     int i;
@@ -11501,7 +11567,7 @@ static int ui_menu(void)
             else return modes[g_menu_sel];
         }
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         if (g_rom) {
             fit_name(nm, sizeof nm, g_rom_name, 34);
@@ -11567,7 +11633,7 @@ if (hr_usable()) {
             hr_code_draw(d, pos, saved);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
         ui_center(60, "ESCRIBE EL CODIGO DEL HOST", 1, 0xFFFFFFFF);
         for (i = 0; i < 10; i++) {
             char c[2] = { (char)('0' + d[i]), 0 };
@@ -11686,7 +11752,7 @@ if (hr_usable()) {
             hr_host_draw(code, l2, l3, col3, g_one);
         } else {
                 ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
         ui_center(64, g_one ? "SALA 1 VS 1 - TU CODIGO:" : "SALA 2 VS 2 - TU CODIGO:", 1, 0xFFFFFFFF);
         { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
         ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
@@ -11761,12 +11827,22 @@ static int run_client4(void)
 
 static int run_solo(void)
 {
-    if (!core_load()) return 0;
-    sram_begin();                         /* v1.9: carga el guardado de bateria (si el juego lo usa) */
-    session_loop(-1, 0, g_maxframes);
-    sram_save(0);                         /* v1.9: guarda al salir (si cambio) */
-    g_sram_on = 0;
-    core_unload();
+    int again, save_adp = g_adapter;       /* g_adapter es el del online: se restaura al salir */
+    do {
+        again = 0;
+        g_ladp = ladp_get();               /* v0.3.5: adaptador guardado para este juego (por defecto NINGUNO = 2 mandos normales, como siempre) */
+        g_adapter = g_ladp;
+        if (g_ladp) logf_("JUEGO LOCAL: adaptador %s", adapter_names[g_ladp]);
+        if (!(g_ladp ? core_load4() : core_load())) { g_adapter = save_adp; g_ladp = 0; return 0; }
+        sram_begin();                      /* v1.9: carga el guardado de bateria (si el juego lo usa) */
+        g_ladp_restart = 0;
+        session_loop(-1, 0, g_maxframes);
+        sram_save(0);                      /* v1.9: guarda al salir (si cambio) */
+        g_sram_on = 0;
+        core_unload();
+        again = g_ladp_restart && g_running;      /* v0.3.5: el menu R3 cambio el adaptador: se vuelve a cargar el juego */
+    } while (again);
+    g_adapter = save_adp; g_ladp = 0;
     return 1;
 }
 
@@ -11793,7 +11869,7 @@ static void app_prepare(const char *argv0)
         rename(p, q);                     /* conserva el log de la vez anterior */
         g_log = fopen(p, "w");
     }
-    logf_("MegaGenesis v0.3.4 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores)");
+    logf_("MegaGenesis v0.3.5 (Genesis Plus GX: Mega Drive, Master System y Game Gear; 1 vs 1 y 4 jugadores; JUEGO LOCAL: adaptador 4-Way / Team Player por juego en el menu R3)");
     cfg_load();
     logf_("config: res=%d render=%s zoom=%d audio=%s", g_cfg.res, g_cfg.render ? "cpu" : "gpu", g_cfg.zoom, g_cfg.audio ? "on" : "off");
     opts_load();                          /* v1.8.2: pantalla y mandos guardados en opciones.txt */
@@ -11836,7 +11912,7 @@ static int app_main(const char *argv0)
             continue;
         }
         if (!g_rom) { choice = -1; continue; }             /* seguridad: sin ROM no se arranca nada */
-        logf_("modo elegido: %s", choice == MODE_SOLO ? "SOLO (2 mandos)" : choice == MODE_HOST1 ? "CREAR SALA 1 VS 1 (host, mando 1)" :
+        logf_("modo elegido: %s", choice == MODE_SOLO ? "JUEGO LOCAL (adaptador por juego)" : choice == MODE_HOST1 ? "CREAR SALA 1 VS 1 (host, mando 1)" :
               choice == MODE_JOIN1 ? "UNIRSE 1 VS 1 (mando 2)" : choice == MODE_HOST ? "CREAR SALA 2 VS 2 (host, mandos 1-2)" : "UNIRSE 2 VS 2 (mandos 3-4)");
         g_err = "";
         if (choice == MODE_SOLO) ok = run_solo();
@@ -11959,10 +12035,10 @@ int main(int argc, char **argv)
     }
     if (argc >= 3 && !strcmp(argv[1], "--ui")) {
         char p[300];
-        static const char *items[3] = { "SOLO - 2 MANDOS", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
+        static const char *items[3] = { "JUEGO LOCAL", "CREAR SALA 2 VS 2 (HOST)", "UNIRSE A SALA 2 VS 2" };
         int i;
         ui_clear();
-        ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+        ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
         ui_center(46, "SEGA CON NETPLAY PARA PS3", 1, 0xFFC0C0FF);
         for (i = 0; i < 3; i++) {
             char line[40];
@@ -11974,7 +12050,7 @@ int main(int argc, char **argv)
             char code[20];
             code_encode(((uint32_t)181 << 24) | (45u << 16) | (200u << 8) | 17u, 7777, code);
             ui_clear();
-            ui_center(20, "MEGAGENESIS V0.3.4", 2, 0xFFFFD040);
+            ui_center(20, "MEGAGENESIS V0.3.5", 2, 0xFFFFD040);
             ui_center(64, "TU CODIGO DE SALA:", 1, 0xFFFFFFFF);
             { char pc[24]; code_pretty(code, pc); ui_center(84, pc, 2, 0xFFFFFF40); }
             ui_center(116, "DASELO A TU AMIGO", 1, 0xFFC0C0FF);
