@@ -33,7 +33,6 @@
 #include <ppu-types.h>
 #include <malloc.h>
 #include <sys/process.h>
-#include <lv2/process.h>
 #include <sys/thread.h>
 #include <sys/systime.h>
 #include <io/pad.h>
@@ -6798,9 +6797,6 @@ static void pump(void) { sysUtilCheckCallback(); au_pump(); }
 
 static void exit_cb(void)
 {
-    static int done;
-    if (done) return;
-    done = 1;
     sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
     au_close();
     if (g_ctx) { gcmSetWaitFlip(g_ctx); rsxFinish(g_ctx, 1); }
@@ -9966,8 +9962,8 @@ static void hr_menu_draw(int sel, int has_rom, const char *rom_name)
     hr_card(x0, 584, 2 * tw + gx, 44, 12, 0);
     hr_text(HF_MS15, 640, 606, !has_rom && sel != 0 && sel != 5 ? "Primero elige una ROM (ELEGIR ROM)" : descs[sel], HC_TXT, "cm", 0);
     {
-        HrBtn bt[3] = { { 0, "ACEPTAR" }, { 1, "SALIR AL XMB" }, { 3, "IR A..." } };
-        hr_btns(bt, 3, NULL);
+        HrBtn bt[2] = { { 0, "ACEPTAR" }, { 1, "SALIR AL XMB" } };
+        hr_btns(bt, 2, NULL);
     }
 }
 
@@ -11106,99 +11102,6 @@ static int ui_menu4_hr(void)
     return -1;
 }
 
-
-/* ---- IR A OTRO EMULADOR (cuadrado en el menu principal): lanza el EBOOT.BIN de otra app de Alex instalada en la PS3 ---- */
-typedef struct { const char *id; const char *name; const char *sub; } GoApp;
-static const GoApp g_goapps[6] = {
-    { "NESN00001", "NESNET", "NES" }, { "SILV00001", "SILVERSKY", "SNES" }, { "KATA00001", "KATARI", "ATARI 2600" },
-    { "ARCA00001", "ARCADE STATION", "ARCADE" }, { "MEGA00001", "MEGAGENESIS", "SEGA" }, { "NOVA00001", "NOVASYNC", "ARCHIVOS" }
-};
-static char g_goto_path[128];
-static char g_goto_name[32];
-static int go_root_stat(const char *id, char *out, size_t cap)
-{
-    struct stat st;
-    const char *root = "/dev_hdd0/game";
-#ifdef NESNET_HOST
-    if (getenv("GOTO_ROOT")) root = getenv("GOTO_ROOT");
-#endif
-    snprintf(out, cap, "%s/%s/USRDIR/EBOOT.BIN", root, id);
-    return stat(out, &st) == 0 && S_ISREG(st.st_mode);
-}
-/* llena idx[] con los indices de las otras apps instaladas; devuelve cuantas */
-static int goto_scan(int *idx)
-{
-    int i, n = 0;
-    char p[160];
-    for (i = 0; i < 6; i++) {
-        if (!strcmp(g_goapps[i].id, "MEGA00001")) continue;
-        if (go_root_stat(g_goapps[i].id, p, sizeof p)) idx[n++] = i;
-    }
-    return n;
-}
-static void goto_choose(int appidx)
-{
-    go_root_stat(g_goapps[appidx].id, g_goto_path, sizeof g_goto_path);
-    snprintf(g_goto_name, sizeof g_goto_name, "%s", g_goapps[appidx].name);
-    logf_("ir a: %s (%s)", g_goapps[appidx].name, g_goto_path);
-}
-static void goto_launch(void)
-{
-#ifndef NESNET_HOST
-    const char *argv[2];
-    const char *envp[1];
-    if (!g_goto_path[0]) return;
-    argv[0] = g_goto_path; argv[1] = NULL; envp[0] = NULL;
-    sysUtilUnregisterCallback(SYSUTIL_EVENT_SLOT0);
-    sysProcessExitSpawn2(g_goto_path, argv, envp, NULL, 0, 1001, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
-    /* si llega aqui, no pudo abrirla: la app termina y vuelve al XMB como antes */
-#endif
-}
-
-static void hr_goto_draw(const int *idx, int n, int sel)
-{
-    int i;
-    HrBtn bt[2] = { { 0, "ABRIR" }, { 1, "VOLVER" } };
-    HrBtn b0[1] = { { 1, "VOLVER" } };
-    hr_begin();
-    hr_head("IR A...", "Abre otra de tus apps");
-    if (n == 0) {
-        hr_card(260, 190, 760, 200, 28, 0);
-        hr_text(HF_OB19, 640, 290, "NO HAY OTRAS APPS INSTALADAS", HC_WHITE, "cm", 0);
-    }
-    for (i = 0; i < n; i++) {
-        int y = 170 + i * 78, s = i == sel;
-        hr_card(330 + (s ? 14 : 0), y, 620 - (s ? 14 : 0), 66, 14, s);
-        hr_text(s ? HF_OB17 : HF_OB15, 366 + (s ? 14 : 0), y + 33, g_goapps[idx[i]].name, s ? HC_WHITE : HC_SIL, "lm", 0);
-        hr_text(HF_MS15, 930, y + 33, g_goapps[idx[i]].sub, s ? HC_CY : HC_TXT, "rm", 0);
-    }
-    hr_rect_a(0, 640, HR_W, 80, 0xFF03061Au, 190);
-    if (n) hr_btns(bt, 2, NULL); else hr_btns(b0, 1, NULL);
-}
-
-/* menu "IR A...": 1 = eligio una app (queda en g_goto_path y hay que salir), 0 = volvio */
-static int goto_pick(void)
-{
-    int idx[6], n = goto_scan(idx), sel = 0;
-    g_stage = "ir-a";
-    ui_prime();
-    while (g_running) {
-        uint16_t e;
-        pump();
-        e = ui_edges();
-        if (n > 0 && (e & UI_UP))   sel = (sel + n - 1) % n;
-        if (n > 0 && (e & UI_DOWN)) sel = (sel + 1) % n;
-        if (e & UI_CANCEL) return 0;
-        if (n > 0 && (e & (UI_OK | UI_START))) { goto_choose(idx[sel]); return 1; }
-        hr_goto_draw(idx, n, sel);
-        present();
-#ifdef NESNET_HOST
-        sleep_ms(16);
-#endif
-    }
-    return 0;
-}
-
 static int ui_menu_hr(void)
 {
     static const int modes6[6] = { MODE_ROM, MODE_HOST1, MODE_JOIN1, MODE_SOLO, -2, MODE_OPT };
@@ -11221,11 +11124,6 @@ static int ui_menu_hr(void)
             sel = grid[gr][gc];
         }
         g_menu_sel = to_old[sel];
-        if (e & UI_SQUARE) {
-            if (goto_pick()) { g_running = 0; return -1; }
-            ui_prime();
-            g_stage = "menu";
-        }
         if (e & UI_CANCEL) {
             logf_("salida al XMB pedida con O en el menu principal");
             g_running = 0;
@@ -11958,7 +11856,7 @@ int main(int argc, const char *argv[])
     }
     platform_init();
     au_open();
-    { int rc = app_main(argc > 0 ? argv[0] : NULL); goto_launch(); return rc; }
+    return app_main(argc > 0 ? argv[0] : NULL);
 }
 #endif
 
